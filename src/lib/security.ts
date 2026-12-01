@@ -81,18 +81,87 @@ export function isUrlSafe(url: string): boolean {
   return true
 }
 
-// ─── ANTI-SPAM (honeypot + time check) ───
+// ─── ANTI-SPAM (honeypot + time check + origine + contenu) ───
+
+/** Domaines d'adresses jetables utilisés par les robots de formulaires (suffixes). */
+const BLOCKED_EMAIL_SUFFIXES = [
+  ".my.id",
+  "mailinator.com",
+  "yopmail.com",
+  "guerrillamail.com",
+  "10minutemail.com",
+  "tempmail.com",
+  "temp-mail.org",
+  "trashmail.com",
+  "sharklasers.com",
+  "getnada.com",
+  "maildrop.cc",
+]
+
+/** Hôtes de liens vus dans les campagnes de spam (nov. 2026 : jepartage.online, unpartage.online…). */
+const BLOCKED_LINK_HOSTS = [/partage\.online$/i]
+
+const FREE_TEXT_FIELDS = ["name", "company", "message", "subject", "usage"]
+
+const URL_PATTERN = /https?:\/\/[^\s<>"']+/gi
+
+export function isBlockedEmail(email: string): boolean {
+  const domain = email.trim().toLowerCase().split("@").pop() ?? ""
+  return BLOCKED_EMAIL_SUFFIXES.some((suffix) =>
+    suffix.startsWith(".") ? domain === suffix.slice(1) || domain.endsWith(suffix) : domain === suffix || domain.endsWith(`.${suffix}`)
+  )
+}
 
 /**
- * Rejects bots that fill invisible fields or submit too fast.
- * Returns null if legit, or an error string if spam.
+ * Un lien est publicitaire s'il pointe vers un hôte bloqué, porte des paramètres de campagne
+ * (utm_*) ou un chemin de démarchage (/mkt/). Les liens ordinaires restent acceptés : un prospect
+ * donne souvent l'adresse de son site.
  */
-export function checkSpam(body: Record<string, unknown>): string | null {
+export function hasSpamLink(text: string): boolean {
+  for (const raw of text.match(URL_PATTERN) ?? []) {
+    try {
+      const url = new URL(raw)
+      if (BLOCKED_LINK_HOSTS.some((re) => re.test(url.hostname))) return true
+      if ([...url.searchParams.keys()].some((k) => k.toLowerCase().startsWith("utm_"))) return true
+      if (/\/mkt\//i.test(url.pathname)) return true
+    } catch {
+      // lien illisible : ignoré
+    }
+  }
+  return false
+}
+
+/** Le navigateur envoie toujours Origin sur un POST : il doit être celui du site. */
+function isSameOrigin(request: Request): boolean {
+  const origin = request.headers.get("origin")
+  if (!origin) return false
+  const host = (request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? "").split(",")[0].trim()
+  try {
+    return new URL(origin).host === host
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Rejects bots that fill invisible fields, submit too fast, post from elsewhere,
+ * use a disposable address or paste an advertising link.
+ * Returns null if legit, or the reason (string) if spam.
+ */
+export function checkSpam(body: Record<string, unknown>, request?: Request): string | null {
   // Honeypot: hidden field that should stay empty
-  if (body._hp) return "spam"
+  if (body._hp) return "honeypot"
   // Time check: reject if submitted in under 2 seconds
-  const t = typeof body._t === "number" ? body._t : 0
-  if (t > 0 && Date.now() - t < 2_000) return "spam"
+  const t = typeof body._t === "number" ? body._t : Number(body._t) || 0
+  if (t > 0 && Date.now() - t < 2_000) return "trop rapide"
+  if (request && !isSameOrigin(request)) return "origine externe"
+  if (typeof body.email === "string" && isBlockedEmail(body.email)) return "adresse jetable"
+  // Seuls les champs saisis par le visiteur sont lus : `page`, `source` ou `context` portent
+  // légitimement des adresses avec utm_* (liens /ig, campagnes).
+  for (const key of FREE_TEXT_FIELDS) {
+    const value = body[key]
+    if (typeof value === "string" && hasSpamLink(value)) return "lien publicitaire"
+  }
   return null
 }
 

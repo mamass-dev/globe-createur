@@ -1,7 +1,7 @@
 import { NextResponse, after } from "next/server"
 import { Resend } from "resend"
 import { z } from "zod"
-import { escapeHtml, sanitizeForEmail, rateLimit, getClientIp } from "@/lib/security"
+import { escapeHtml, sanitizeForEmail, rateLimit, getClientIp, checkSpam } from "@/lib/security"
 import {
   VECTO_ACCEPT_MIME,
   VECTO_MAX_FILE_MB,
@@ -36,9 +36,15 @@ export async function POST(request: Request) {
 
     // Honeypot + délai minimal de remplissage (mêmes règles que checkSpam, version multipart)
     // Réponse 200 avec `filtered: true` : le bot croit avoir réussi, le client ne compte pas de lead.
-    if (form.get("_hp")) return NextResponse.json({ success: true, filtered: true })
-    const t = Number(form.get("_t") ?? 0)
-    if (t > 0 && Date.now() - t < 2_000) return NextResponse.json({ success: true, filtered: true })
+    const textFields: Record<string, unknown> = {}
+    for (const [key, value] of form.entries()) {
+      if (typeof value === "string") textFields[key] = value
+    }
+    const spam = checkSpam(textFields, request)
+    if (spam) {
+      console.warn("[vectorisation] filtré :", spam)
+      return NextResponse.json({ success: true, filtered: true })
+    }
 
     const parsed = vectorisationSchema.safeParse({
       name: form.get("name"),

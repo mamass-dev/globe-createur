@@ -16,7 +16,9 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json()
-    if (checkSpam(body)) {
+    const spam = checkSpam(body, request)
+    if (spam) {
+      console.warn("[cl-racing/reservation] filtré :", spam)
       return NextResponse.json({ success: true })
     }
 
